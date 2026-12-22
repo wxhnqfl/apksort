@@ -33,6 +33,7 @@ chmod 0755 "$MOD"/*.sh "$MOD/bin"/*/apksort
 
 echo "== 打包 =="
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 rm -f "$OUT_DIR/$NAME"
 (cd "$MOD" && zip -q -r -9 "$OUT_DIR/$NAME" . -x '*.DS_Store')
 echo "  输出：$OUT_DIR/$NAME ($(du -h "$OUT_DIR/$NAME" | cut -f1))"
