@@ -1,12 +1,12 @@
-# APK 与模块自动整理（apksort）v1.7
+# APK 与模块自动整理（apksort）v1.8
 
 作者：芥末耶的天
 
-一个 Magisk / KernelSU 通用模块：自动把下载目录里的 **APK** 按「应用名_v版本号」、**模块 zip** 按「模块名_版本」改名，并移动到指定文件夹。带中文 WebUI，可改设置、扫描预览、立即整理、查看历史、撤销。
+一个 Magisk / KernelSU 通用模块：自动把下载目录里的 **APK** 按「应用名_v版本号」、**模块 zip** 按「模块名_版本」改名，并移动到指定文件夹。带中文导航 WebUI（液态玻璃、深浅色），可改设置、扫描预览、立即整理、按记录撤销、备份导入导出、查看运行日志。
 
 ## 安装
 
-1. 把 `APK与模块自动整理-v1.7.zip` 直接刷入 KernelSU（或 Magisk）。
+1. 把 `APK与模块自动整理-v1.8.zip` 直接刷入 KernelSU（或 Magisk）。
 2. 重启手机。
 3. 在 KernelSU 模块页点「APK 与模块自动整理」的 **WebUI / 打开** 按钮即可进入界面。
 
@@ -34,7 +34,10 @@ ZIP 内含 arm64 / arm / x64 / x86 四个架构的原生组件（静态编译，
 - **立即整理 / 扫描预览**：预览只读，不改动文件；「立即整理」马上整理一次（或点模块卡片上的「操作」按钮）。
 - **整理规则**：开关自动整理；修改源文件夹；在「稳定后多久再整理」下拉里选等待时间（选「自定义…」可在旁边直接填秒数，1–86400）；同名文件的三种处理方式（加编号 / 覆盖 / 跳过）；APK/模块各自的目标文件夹与命名模板；「图片、文档等分类整理」里可分别开启图片、视频、音频、文档、压缩包、其他，并各自设置目标文件夹、日期子文件夹（不分 / 按年 / 按年月）与模板；高级选项里填排除规则、开关整理后通知、调检查间隔和重复文件自动去重（目标里已有完全相同 SHA-256 的文件时删除新下载的副本）。点「立即整理」或模块卡片的「操作」按钮不受等待时间限制。
 - **整理历史**：保留最近 30 次，可展开看每个文件的原名与新位置；「清空历史」在页面内两段确认（不依赖系统 confirm 弹窗），4 秒不确认自动复位。
-- **撤销上次整理**：把最近一次整理的文件按原路径原文件名放回，并加入 **撤销保护** —— 放回的文件不会再次被自动整理；重新下载覆盖后自动解除，也可以在「撤销保护」里单个或全部放行。部分文件因冲突暂时无法恢复时，排除冲突后可继续点撤销，直到剩余文件全部恢复。
+- **导航与液态玻璃**：「概览 / 设置 / 历史 / 关于」四个面板，手机端底部悬浮玻璃导航、宽屏左侧导航；半透明卡片 + 背景模糊，不支持模糊的 WebView 自动退回不透明底色。
+- **撤销上次整理 / 撤销指定一条**：把最近一次或历史里任意一条仍可撤销的整理，按原路径原文件名放回，并加入 **撤销保护** —— 放回的文件不会再次被自动整理；重新下载覆盖后自动解除，也可以在「撤销保护」里单个或全部放行。部分文件因冲突暂时无法恢复时，排除冲突后可继续点撤销，直到剩余文件全部恢复。
+- **设置与历史备份**：设置页导出 JSON 备份（设置 + 历史 + 撤销保护），导入前显示摘要并需确认；只覆盖数据文件，不移动或删除任何文件。
+- **运行日志**：关于页查看最近整理日志（数量与失败原因），日志只保留最近 256KB。
 - 暗色模式跟随系统；顶栏显示服务运行状态，页面每 10 秒静默刷新；连接失败时「刷新」按钮保持可点，恢复后点一下即可重新连接。服务未运行时会显示 **「启动服务」**，点击后无需重启手机即可恢复后台自动整理；重复启动会直接识别已有进程。
 
 ## 命名模板变量
@@ -75,9 +78,9 @@ ZIP 内含 arm64 / arm / x64 / x86 四个架构的原生组件（静态编译，
 
 ## 界面
 
-![分类与日期子文件夹](docs/screenshots/categories.png)
-![排除规则与通知](docs/screenshots/settings.png)
-![整理结果](docs/screenshots/result.png)
+![概览与底部玻璃导航](docs/screenshots/home.png)
+![深色模式设置页](docs/screenshots/settings.png)
+![关于页与运行日志](docs/screenshots/about.png)
 
 ## 工程与构建
 
@@ -85,7 +88,7 @@ ZIP 内含 arm64 / arm / x64 / x86 四个架构的原生组件（静态编译，
 apksort-dev/
 ├── src/            Go 核心（APK/模块解析、改名移动、历史、撤销保护、守护进程、WebUI 请求接口、单元测试）
 ├── module/         模块模板（module.prop、customize.sh、service.sh、action.sh、uninstall.sh、apksort.sh、webroot/）
-├── tools/          测试脚本（req.py、webui_test.py、integration_test.py）
+├── tools/          测试脚本（req.py、webui_test.py、integration_test.py、upgrade_test.py）
 ├── screenshots/    WebUI 截图
 └── build.sh        交叉编译 arm64/arm/x64/x86 并打包 ZIP
 ```
@@ -94,7 +97,7 @@ apksort-dev/
 - 单元测试：`cd src && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./...`（49 个测试函数，另有 2 个模糊测试目标）。
 - 集成测试：先 `go build -o /tmp/apksort-test .`，再 `python3 tools/integration_test.py /tmp/apksort-test <样本目录>`（样本目录放 `helloworld.apk`、`scene.apk`、`sortify.zip`）。
 - WebUI 端到端：见 `tools/webui_test.py`，需按脚本头部说明搭好 `/data/adb/modules/apksort`、`/sdcard` 软链和后台守护进程。
-- 构建：`./build.sh`，产物输出到上一级目录 `APK与模块自动整理-v1.7.zip`（版本号从 `module/module.prop` 读取）。
+- 构建：`./build.sh`，产物输出到上一级目录 `APK与模块自动整理-v1.8.zip`（版本号从 `module/module.prop` 读取）。
 - WebUI 的 `webroot/kernelsu.js` 来自 MIT 开源项目 [KOWX712/ksu-webui-demo](https://github.com/KOWX712/ksu-webui-demo)，许可证见 `webroot/LICENSE-kernelsu.txt`；页面与样式为本项目自写。
 
 ## 开源
@@ -102,6 +105,14 @@ apksort-dev/
 - 源码以 MIT 许可证公开，仓库根目录包含 `src/`（Go 核心）、`module/`（模块模板与 WebUI）、`tools/`（测试脚本）、`build.sh`。
 - 构建：`./build.sh`；单元测试在 `src/` 下执行 `go test ./...`，CI 配置见 `.github/workflows/ci.yml`。
 - `webroot/kernelsu.js` 来自 MIT 开源的 [KOWX712/ksu-webui-demo](https://github.com/KOWX712/ksu-webui-demo)，许可证保留在 `webroot/LICENSE-kernelsu.txt`。
+
+## v1.8 导航栏、液态玻璃与备份
+
+1. **四栏导航 + 液态玻璃**：界面拆成「概览 / 设置 / 历史 / 关于」，手机端底部悬浮玻璃导航，宽屏左侧 sticky 导航；卡片半透明 + 背景模糊与饱和度提升，浅色/深色两套变量，不支持 `backdrop-filter` 的 WebView 自动退回不透明底色，并适配减少动画设置。
+2. **按记录撤销**：历史里每条仍可撤销的整理都有独立「撤销这一条」按钮，不再只能撤销最近一次；旧版不带 `runId` 的撤销请求仍然兼容。
+3. **设置与历史备份**：设置页可导出 JSON 备份（设置 + 历史 + 撤销保护），导入前显示摘要并需手动确认；导入只覆盖数据文件，不移动或删除任何文件，格式错误或超过 4MB 的文件直接拒绝。
+4. **运行日志**：关于页可查看最近日志（自动/手动整理数量与失败原因），只保留最近 256KB、只读末尾，避免长日志拖垮 WebView。
+5. **新增实测**：Go 单测与 210 项集成测试全过；WebUI 端到端新增导航/玻璃、日志、备份导入导出、按记录撤销 4 节，共 129 项全过（含深色模式、全程零 console error、零原生弹窗）；另做 v1.7 → v1.8 数据升级实测（配置、排除规则、日期目录、历史、撤销保护、旧版撤销接口全部兼容），脚本见 `tools/upgrade_test.py`。
 
 ## v1.7 排除规则、日期子文件夹与通知
 

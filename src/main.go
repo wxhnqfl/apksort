@@ -9,9 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-const version = "1.7"
+const version = "1.8"
 
 type Snapshot struct {
 	Version        string      `json:"version"`
@@ -31,10 +32,12 @@ type apiResp struct {
 }
 
 type apiReq struct {
-	Command  string  `json:"command"`
-	Settings *Config `json:"settings,omitempty"`
-	Path     string  `json:"path,omitempty"`
-	All      bool    `json:"all,omitempty"`
+	Command  string          `json:"command"`
+	Settings *Config         `json:"settings,omitempty"`
+	Path     string          `json:"path,omitempty"`
+	All      bool            `json:"all,omitempty"`
+	RunID    string          `json:"runId,omitempty"`
+	Backup   json.RawMessage `json:"backup,omitempty"`
 }
 
 func main() {
@@ -243,7 +246,7 @@ func handleRequest(paths Paths, payload string) {
 		var res UndoResult
 		var uerr error
 		if lerr := withRunLock(paths, func() error {
-			res, uerr = undoLast(paths.State)
+			res, uerr = undoRun(paths.State, req.RunID)
 			return nil
 		}); lerr != nil {
 			emitErr(lerr)
@@ -280,6 +283,27 @@ func handleRequest(paths Paths, payload string) {
 			return
 		}
 		emitOK(map[string]any{"cleared": true})
+	case "backup.export":
+		b, berr := makeBackup(paths.State, paths.Storage)
+		if berr != nil {
+			emitErr(berr)
+			return
+		}
+		emitOK(map[string]any{"backup": b, "fileName": fmt.Sprintf("apksort-备份-%s.json", time.Now().Format("20060102-150405"))})
+	case "backup.import":
+		if len(req.Backup) == 0 {
+			emitErr(errors.New("缺少备份内容"))
+			return
+		}
+		if lerr := withRunLock(paths, func() error {
+			return restoreBackup(paths.State, paths.Storage, req.Backup)
+		}); lerr != nil {
+			emitErr(lerr)
+			return
+		}
+		emitOK(map[string]any{"restored": true})
+	case "log.read":
+		emitOK(map[string]any{"log": readLog(paths.State)})
 	default:
 		emitErr(fmt.Errorf("未知命令：%s", req.Command))
 	}

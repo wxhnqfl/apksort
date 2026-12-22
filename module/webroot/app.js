@@ -53,6 +53,32 @@ const state = {
   connected: false,
 };
 
+const VIEW_IDS = ['home', 'settings', 'history', 'about'];
+let currentView = 'home';
+
+function setView(id) {
+  if (!VIEW_IDS.includes(id)) return;
+  currentView = id;
+  for (const v of VIEW_IDS) {
+    document.getElementById(`view-${v}`).classList.toggle('active', v === id);
+  }
+  document.querySelectorAll('#main-nav .nav-item').forEach((btn) => {
+    const on = btn.dataset.view === id;
+    btn.classList.toggle('active', on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  if (id === 'about') loadLog();
+  if (id === 'history' && state.snapshot) renderHistory();
+  const main = document.getElementById('main');
+  if (main && window.scrollY > 0) window.scrollTo(0, 0);
+}
+
+document.getElementById('main-nav').addEventListener('click', (e) => {
+  const btn = e.target.closest('.nav-item');
+  if (btn) setView(btn.dataset.view);
+});
+
 let noticeTimer = 0;
 function notice(text, type = 'info') {
   const el = $('notice');
@@ -263,6 +289,9 @@ function renderHistory() {
     const detail = items.length
       ? `<details><summary>查看 ${items.length} 个文件</summary><div class="item-list">${items.map(itemHTML).join('')}</div></details>`
       : '';
+    const undoBtn = remaining
+      ? `<button class="text-btn run-undo" type="button" data-undo-run="${esc(run.id)}">撤销这一条（剩余 ${remaining} 个文件）</button>`
+      : '';
     return `<article class="run">
       <div class="run-head">
         <div>
@@ -273,6 +302,7 @@ function renderHistory() {
       </div>
       <div class="chips">${chipsHTML(run.summary, false)}</div>
       ${detail}
+      ${undoBtn}
     </article>`;
   }).join('');
 }
@@ -401,6 +431,7 @@ async function refresh(silent = false) {
     if (seq !== refreshSeq) return; // 较晚发出的请求已返回，丢弃过期快照
     state.snapshot = snap;
     state.connected = true;
+    logLoaded = false; // 新快照可能对应新的整理结果，下次打开「关于」重新拉日志
     if (!state.draft || !state.dirty) {
       state.draft = clone(snap.settings);
       fillForm(state.draft);
@@ -479,6 +510,22 @@ $('btn-undo').addEventListener('click', () => withBusy(async () => {
   else if (r.conflicted || r.failed) notice(`部分撤销：${detail}。排除冲突后可再次点「撤销上次整理」继续恢复剩余文件。${extra}`, 'info');
   else notice(`已撤销上次整理：${detail}。恢复的文件已加入撤销保护，不会再次自动整理。${extra}`, r.restored ? (r.note ? 'info' : 'success') : 'error');
 }));
+
+$('history-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-undo-run]');
+  if (!btn || state.busy) return;
+  const runId = btn.dataset.undoRun;
+  withBusy(async () => {
+    const data = await api('undo', { runId });
+    const r = data.result || {};
+    const detail = `恢复 ${r.restored || 0} 个${r.conflicted ? `，冲突 ${r.conflicted} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}`;
+    const extra = r.note ? ` ${r.note}` : '';
+    await refresh(true);
+    if (data.warning) notice(`撤销结果：${detail}。${data.warning}${extra}`, r.restored ? 'info' : 'error');
+    else if (r.conflicted || r.failed) notice(`部分撤销：${detail}。可继续点同一条记录的撤销按钮。${extra}`, 'info');
+    else notice(`已撤销该条整理：${detail}。${extra}`, r.restored ? 'success' : 'error');
+  });
+});
 
 $('holds-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-hold]');
@@ -561,6 +608,90 @@ $('btn-clear-history').addEventListener('click', () => {
     await refresh(true);
     notice('历史已清空，已整理的文件不受影响。', 'success');
   }).finally(() => { btn.textContent = '清空历史'; });
+});
+
+let logLoaded = false;
+async function loadLog(force = false) {
+  if (logLoaded && !force) return;
+  try {
+    const data = await api('log.read');
+    const text = (data.log || '').trim();
+    $('log-box').textContent = text || '还没有日志。整理过一次之后这里会显示每次整理的数量与失败原因。';
+    logLoaded = true;
+  } catch (e) {
+    $('log-box').textContent = `读取日志失败：${e.message || e}`;
+  }
+}
+$('btn-refresh-log').addEventListener('click', () => loadLog(true));
+
+// 备份导出：用 Blob 生成下载，不需要写存储权限
+$('btn-export').addEventListener('click', () => withBusy(async () => {
+  const data = await api('backup.export');
+  const text = JSON.stringify(data.backup, null, 2);
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = data.fileName || 'apksort-backup.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  notice(`备份已生成：${a.download}。如果浏览器没有自动保存，请检查下载目录。`, 'success');
+}));
+
+// 备份导入：先本地预检并展示摘要，用户确认后才提交
+let pendingBackup = null;
+$('btn-import').addEventListener('click', () => {
+  if (state.busy) return;
+  $('import-file').value = '';
+  $('import-file').click();
+});
+
+$('import-file').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  // 立刻清空 input：否则取消后再次选择同一个文件不会触发 change
+  e.target.value = '';
+  if (!file) return;
+  pendingBackup = null;
+  const box = $('import-preview');
+  try {
+    if (file.size > 4 * 1024 * 1024) throw new Error('备份文件过大（上限 4 MB）');
+    const text = await file.text();
+    const obj = JSON.parse(text);
+    if (obj.kind !== 'apksort-backup') throw new Error('不是 apksort 备份文件');
+    pendingBackup = obj;
+    const runs = obj.history?.runs?.length || 0;
+    const cats = (obj.settings?.categories || []).filter((c) => c.enabled).map((c) => c.id).join('、') || '无';
+    box.hidden = false;
+    box.innerHTML = `<p>将导入 <strong>${esc(file.name)}</strong>：版本 ${esc(obj.version || '?')}，${runs} 条历史，已启用分类：${esc(cats)}。</p>
+      <p class="hint">导入会覆盖当前设置、历史与撤销保护，但不会删除或移动任何文件。</p>
+      <div class="actions">
+        <button class="btn primary" type="button" id="btn-import-confirm">确认导入</button>
+        <button class="btn ghost" type="button" id="btn-import-cancel">取消</button>
+      </div>`;
+  } catch (err) {
+    box.hidden = false;
+    box.innerHTML = `<p class="item-reason err">无法导入：${esc(err.message || err)}</p>`;
+  }
+});
+
+$('import-preview').addEventListener('click', (e) => {
+  if (e.target.id === 'btn-import-cancel') {
+    pendingBackup = null;
+    $('import-preview').hidden = true;
+    return;
+  }
+  if (e.target.id !== 'btn-import-confirm' || !pendingBackup) return;
+  withBusy(async () => {
+    await api('backup.import', { backup: pendingBackup });
+    pendingBackup = null;
+    $('import-preview').hidden = true;
+    state.dirty = false;
+    state.preview = null;
+    await refresh(true);
+    notice('备份已导入，设置、历史和撤销保护已恢复。', 'success');
+  });
 });
 
 bindSettingsChange();

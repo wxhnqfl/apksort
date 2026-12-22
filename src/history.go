@@ -145,12 +145,20 @@ type UndoResult struct {
 // 全部恢复后才把整次运行标为已撤销；部分恢复会保存进度，排除冲突后可以继续撤销剩余文件。
 // 一个都没恢复时不改历史。调用方需要持有 run.lock。
 func undoLast(state string) (UndoResult, error) {
+	return undoRun(state, "")
+}
+
+// undoRun 撤销指定 ID 的运行；runID 为空时撤销最近一次仍有已移动文件的运行。
+func undoRun(state, runID string) (UndoResult, error) {
 	h, err := readHistory(state)
 	if err != nil {
 		return UndoResult{}, err
 	}
 	idx := -1
 	for i := range h.Runs {
+		if runID != "" && h.Runs[i].ID != runID {
+			continue
+		}
 		hasMoved := false
 		for _, it := range h.Runs[i].Items {
 			if it.Status == "moved" {
@@ -164,6 +172,9 @@ func undoLast(state string) (UndoResult, error) {
 		}
 	}
 	if idx < 0 {
+		if runID != "" {
+			return UndoResult{}, errors.New("这条记录没有可撤销的文件")
+		}
 		return UndoResult{}, errors.New("没有可以撤销的整理记录")
 	}
 	run := &h.Runs[idx]

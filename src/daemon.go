@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -43,6 +44,7 @@ func daemonMain(paths Paths) error {
 		if cerr != nil {
 			if lastScan.IsZero() || now.Sub(lastScan) >= 5*time.Second {
 				writeLastStatus(paths.State, LastStatus{Time: now.Unix(), Trigger: "auto", Error: "配置错误：" + cerr.Error()})
+				logLine(paths.State, "配置错误："+cerr.Error())
 				lastScan = now
 			}
 		} else if cfg.AutoSort && (lastScan.IsZero() || now.Sub(lastScan) >= time.Duration(cfg.IntervalSeconds)*time.Second) {
@@ -69,6 +71,7 @@ func runAutoOnce(paths Paths, cfg Config, tracker *stabilityTracker) {
 	if perr != nil {
 		st.Error = perr.Error()
 		writeLastStatus(paths.State, st)
+		logLine(paths.State, "自动整理失败："+perr.Error())
 		return
 	}
 	st.Items = lastItems(items)
@@ -76,6 +79,7 @@ func runAutoOnce(paths Paths, cfg Config, tracker *stabilityTracker) {
 		st.Error = "文件已整理，但历史保存失败，本次无法撤销：" + herr.Error()
 	}
 	writeLastStatus(paths.State, st)
+	logLine(paths.State, fmt.Sprintf("自动整理：整理 %d 去重 %d 跳过 %d 失败 %d（候选 %d）", sum.Moved, sum.Deduped, sum.Skipped, sum.Failed, sum.Candidates))
 	notifyResult(cfg, sum)
 }
 
@@ -94,6 +98,7 @@ func runManual(paths Paths, cfg Config, trigger string) (items []Item, sum Summa
 	if err != nil {
 		st.Error = err.Error()
 		writeLastStatus(paths.State, st)
+		logLine(paths.State, "手动整理失败："+err.Error())
 		return items, sum, false, "", err
 	}
 	st.Items = lastItems(items)
@@ -104,6 +109,7 @@ func runManual(paths Paths, cfg Config, trigger string) (items []Item, sum Summa
 		st.Error = warning
 	}
 	writeLastStatus(paths.State, st)
+	logLine(paths.State, fmt.Sprintf("手动整理：整理 %d 去重 %d 跳过 %d 失败 %d（候选 %d）", sum.Moved, sum.Deduped, sum.Skipped, sum.Failed, sum.Candidates))
 	notifyResult(cfg, sum)
 	return items, sum, saved, warning, nil
 }

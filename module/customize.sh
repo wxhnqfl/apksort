@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # 安装脚本：选择本机架构的原生组件，初始化设置目录。
 STATE=/data/adb/apksort
-ui_print "- APK 与模块自动整理 v1.7（作者：芥末耶的天）"
+ui_print "- APK 与模块自动整理 v1.8（作者：芥末耶的天）"
 case "$ARCH" in
     arm64|arm|x64|x86) APKSORT_ARCH=$ARCH ;;
     *) abort "不支持的架构：$ARCH" ;;
