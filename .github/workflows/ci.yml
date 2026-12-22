@@ -18,7 +18,7 @@ jobs:
       - name: test
         run: go test -count=1 ./src/...
       - name: build
-        run: go build ./src/...
+        run: go build -o /dev/null ./src
   module-build:
     runs-on: ubuntu-latest
     steps:
