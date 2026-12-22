@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>APK 与模块整理</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">整</div>
+      <div class="brand-text">
+        <h1>APK 与模块整理</h1>
+        <p class="sub" id="version-label">v1.6</p>
+        <p class="sub" id="author-label">作者：芥末耶的天</p>
+      </div>
+    </div>
+    <span id="service-badge" class="badge muted">连接中…</span>
+  </header>
+
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section class="card hero" aria-labelledby="hero-title">
+      <div class="hero-head">
+        <div>
+          <h2 id="hero-title">下载完，自动改名归档。</h2>
+          <p class="muted" id="status-line">正在读取状态…</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-run" class="btn primary" type="button">立即整理</button>
+        <button id="btn-preview" class="btn" type="button">扫描预览</button>
+        <button id="btn-undo" class="btn" type="button">撤销上次整理</button>
+        <button id="btn-start-service" class="btn" type="button" hidden>启动服务</button>
+        <button id="btn-refresh" class="btn ghost" type="button">刷新</button>
+      </div>
+
+      <div id="last-result" class="result-box" hidden></div>
+
+      <div id="preview-box" class="result-box preview-box" hidden>
+        <div class="result-head">
+          <h3>扫描预览</h3>
+          <span class="small muted" id="preview-note"></span>
+        </div>
+        <div id="preview-summary" class="chips"></div>
+        <div id="preview-list" class="item-list"></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="rules-title">
+      <div class="section-head">
+        <h2 id="rules-title">整理规则</h2>
+        <span class="small muted" id="dirty-label">没有未保存的更改</span>
+      </div>
+      <form id="settings-form" novalidate>
+        <label class="row switch-row">
+          <span class="row-text"><strong>自动整理</strong><span class="hint">后台守护进程按间隔自动检查下载目录</span></span>
+          <input type="checkbox" id="auto-sort" class="switch">
+        </label>
+
+        <label class="field">源文件夹
+          <input id="source" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download">
+          <span class="hint">只扫描这一层，不会进入子文件夹</span>
+        </label>
+
+        <div class="field">稳定后多久再整理
+          <div class="settle-controls">
+            <select id="settle-preset" aria-label="稳定后多久再整理">
+              <option value="0">下载完成就整理（不等待）</option>
+              <option value="3">稳定 3 秒后</option>
+              <option value="5">稳定 5 秒后</option>
+              <option value="10">稳定 10 秒后</option>
+              <option value="30">稳定 30 秒后</option>
+              <option value="60">稳定 1 分钟后</option>
+              <option value="120">稳定 2 分钟后</option>
+              <option value="300">稳定 5 分钟后</option>
+              <option value="600">稳定 10 分钟后</option>
+              <option value="1800">稳定 30 分钟后</option>
+              <option value="3600">稳定 1 小时后</option>
+              <option value="custom">自定义…</option>
+            </select>
+            <input id="settle-custom" type="number" inputmode="numeric" min="1" max="86400" step="1" placeholder="秒" aria-label="自定义等待秒数" hidden>
+          </div>
+          <span class="hint">自动整理时，文件大小和修改时间这么久没变才移动/改名；点「立即整理」不受此项影响。实际延迟最多再多一个检查间隔。</span>
+        </div>
+
+        <label class="field">同名文件怎么处理
+          <select id="conflict" aria-label="同名文件怎么处理">
+            <option value="rename">自动加编号，两份都保留</option>
+            <option value="overwrite">用新文件覆盖旧文件</option>
+            <option value="skip">跳过，源文件留在下载目录</option>
+          </select>
+          <span class="hint">APK、模块和下面的分类文件都按这一条处理。选“覆盖”后旧文件不再保留；同时开启去重时，内容完全相同的重复下载仍会直接删掉新的。</span>
+        </label>
+
+        <fieldset class="group">
+          <legend>
+            <span>APK 安装包</span>
+            <input type="checkbox" id="apk-enabled" class="switch" aria-label="启用 APK 整理">
+          </legend>
+          <label class="field">目标文件夹
+            <input id="apk-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/APK">
+          </label>
+          <label class="field">命名模板
+            <input id="apk-template" type="text" autocomplete="off" spellcheck="false" placeholder="{name}_v{version}">
+          </label>
+          <p class="hint">例：<code>{name}_v{version}</code> → <code>质感文件_v1.7.5.apk</code>。可用变量：<code>{name}</code> 应用名、<code>{version}</code> 版本号、<code>{code}</code> 版本代码、<code>{pkg}</code> 包名、<code>{original}</code> 原文件名。</p>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>
+            <span>模块 zip</span>
+            <input type="checkbox" id="module-enabled" class="switch" aria-label="启用模块 zip 整理">
+          </legend>
+          <label class="field">目标文件夹
+            <input id="module-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/模块">
+          </label>
+          <label class="field">命名模板
+            <input id="module-template" type="text" autocomplete="off" spellcheck="false" placeholder="{name}_{version}">
+          </label>
+          <p class="hint">只处理根目录含 <code>module.prop</code> 的 zip；普通 zip 归“压缩包”分类，未开启时不动。可用变量：<code>{name}</code> 模块名、<code>{version}</code> 版本、<code>{code}</code> versionCode、<code>{id}</code> 模块 ID、<code>{author}</code> 作者、<code>{original}</code> 原文件名。</p>
+        </fieldset>
+
+        <details class="advanced" id="cat-box">
+          <summary>图片、文档等分类整理</summary>
+          <p class="hint">按扩展名把图片、视频、音频、文档和压缩包分别放进各自文件夹，命名默认保持原文件名。可用变量：<code>{name}</code> 原名、<code>{original}</code> 原文件名、<code>{date}</code> 修改日期、<code>{ext}</code> 扩展名。</p>
+          <fieldset class="group">
+            <legend>
+              <span>图片</span>
+              <input type="checkbox" id="cat-image-enabled" class="switch" aria-label="启用图片整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-image-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/图片">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-image-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-image-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">.jpg .png .gif .webp .heic 等</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>
+              <span>视频</span>
+              <input type="checkbox" id="cat-video-enabled" class="switch" aria-label="启用视频整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-video-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/视频">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-video-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-video-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">.mp4 .mkv .mov .avi .webm 等</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>
+              <span>音频</span>
+              <input type="checkbox" id="cat-audio-enabled" class="switch" aria-label="启用音频整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-audio-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/音频">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-audio-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-audio-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">.mp3 .flac .wav .m4a .ogg 等</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>
+              <span>文档</span>
+              <input type="checkbox" id="cat-doc-enabled" class="switch" aria-label="启用文档整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-doc-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/文档">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-doc-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-doc-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">.pdf .docx .xlsx .pptx .txt .epub 等</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>
+              <span>压缩包</span>
+              <input type="checkbox" id="cat-archive-enabled" class="switch" aria-label="启用压缩包整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-archive-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/压缩包">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-archive-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-archive-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">.zip .7z .rar .tar .gz 等（模块 zip 除外）</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>
+              <span>其他文件</span>
+              <input type="checkbox" id="cat-other-enabled" class="switch" aria-label="启用其他文件整理">
+            </legend>
+            <label class="field">目标文件夹
+              <input id="cat-other-dest" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download/其他">
+            </label>
+            <label class="field">按修改日期分子文件夹
+              <select id="cat-other-datefolders" aria-label="按修改日期分子文件夹">
+                <option value="">不分</option>
+                <option value="year">按年，如 2026</option>
+                <option value="month">按年月，如 2026-12</option>
+              </select>
+            </label>
+            <label class="field">命名模板
+              <input id="cat-other-template" type="text" autocomplete="off" spellcheck="false" placeholder="{original}">
+            </label>
+            <p class="hint">其余没能识别类型的文件；默认关闭，开启后下载目录里其它文件也会被搬走</p>
+          </fieldset>
+        </details>
+
+        <details class="advanced">
+          <summary>高级选项</summary>
+          <label class="field">检查间隔（秒）
+            <input id="interval" type="number" inputmode="numeric" min="3" max="86400" step="1">
+            <span class="hint">守护进程每隔这么多秒扫描一次文件夹（3–86400 秒）</span>
+          </label>
+          <label class="field">排除规则（一行一条，或逗号分隔）
+            <textarea id="excludes" rows="3" spellcheck="false" placeholder="*.part&#10;广告*.jpg&#10;*.tmp"></textarea>
+            <span class="hint">按文件名通配，不区分大小写，只影响下载目录里这一层；留空表示不排除任何文件。最多 100 条。</span>
+          </label>
+          <label class="row switch-row">
+            <span class="row-text"><strong>整理后发通知</strong><span class="hint">整理或失败后发一条系统通知（部分系统可能需要在通知设置里允许）</span></span>
+            <input type="checkbox" id="notify" class="switch">
+          </label>
+          <label class="row switch-row">
+            <span class="row-text"><strong>重复文件自动去重</strong><span class="hint">目标里已有内容完全相同的文件时，直接删除新下载的那份（比“同名处理”优先，三种模式都生效）</span></span>
+            <input type="checkbox" id="dedupe" class="switch">
+          </label>
+        </details>
+
+        <div class="form-actions">
+          <button type="submit" id="btn-save" class="btn primary">保存设置</button>
+          <button type="button" id="btn-reset" class="btn ghost">还原</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="history-title">
+      <div class="section-head">
+        <h2 id="history-title">整理历史</h2>
+        <button id="btn-clear-history" class="text-btn" type="button">清空历史</button>
+      </div>
+      <div id="holds-box" class="holds-box" hidden>
+        <div class="result-head">
+          <h3>撤销保护</h3>
+          <button id="btn-release-all" class="text-btn" type="button">全部放行</button>
+        </div>
+        <p class="hint">这些文件是撤销整理后放回原位置的，不会再被自动整理；重新下载覆盖后自动解除，也可以手动放行。</p>
+        <div id="holds-list" class="holds-list"></div>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+
+    <footer class="foot">
+      <p>作者：芥末耶的天。设置与历史保存在 /data/adb/apksort，卸载模块不会删除。WebUI 使用 MIT 开源的 kernelsu.js 与 KernelSU WebUI 接口。</p>
+    </footer>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

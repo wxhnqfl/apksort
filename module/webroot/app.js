@@ -1,0 +1,578 @@
+import { exec } from './kernelsu.js';
+
+const SCRIPT = '/data/adb/modules/apksort/apksort.sh';
+const POLL_MS = 10000;
+
+const $ = (id) => document.getElementById(id);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const F = {
+  autoSort: $('auto-sort'),
+  source: $('source'),
+  apkEnabled: $('apk-enabled'),
+  apkDest: $('apk-dest'),
+  apkTemplate: $('apk-template'),
+  moduleEnabled: $('module-enabled'),
+  moduleDest: $('module-dest'),
+  moduleTemplate: $('module-template'),
+  interval: $('interval'),
+  settlePreset: $('settle-preset'),
+  settleCustom: $('settle-custom'),
+  conflict: $('conflict'),
+  dedupe: $('dedupe'),
+  excludes: $('excludes'),
+  notify: $('notify'),
+};
+
+const CAT_DEFS = [
+  ['image', '图片'],
+  ['video', '视频'],
+  ['audio', '音频'],
+  ['doc', '文档'],
+  ['archive', '压缩包'],
+  ['other', '其他'],
+];
+const CATS = {};
+for (const [id] of CAT_DEFS) {
+  CATS[id] = {
+    enabled: $(`cat-${id}-enabled`),
+    dest: $(`cat-${id}-dest`),
+    template: $(`cat-${id}-template`),
+    dateFolders: $(`cat-${id}-datefolders`),
+  };
+}
+
+const state = {
+  snapshot: null,
+  draft: null,
+  dirty: false,
+  busy: false,
+  preview: null,
+  previewAt: 0,
+  connected: false,
+};
+
+let noticeTimer = 0;
+function notice(text, type = 'info') {
+  const el = $('notice');
+  clearTimeout(noticeTimer);
+  el.textContent = text;
+  el.className = `notice${type === 'error' ? ' error' : type === 'success' ? ' success' : ''}`;
+  el.hidden = false;
+  if (type !== 'error') {
+    noticeTimer = setTimeout(() => { el.hidden = true; }, 7000);
+  }
+}
+
+function b64(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function execWithTimeout(command, ms = 25000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('设备响应超时，请点「刷新」重试。')), ms);
+    exec(command).then(
+      (r) => { clearTimeout(timer); resolve(r); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
+
+async function api(command, extra = {}) {
+  const payload = b64({ command, ...extra });
+  const { errno, stdout, stderr } = await execWithTimeout(`sh ${SCRIPT} request '${payload}'`);
+  let resp = null;
+  try { resp = JSON.parse((stdout || '').trim()); } catch { /* handled below */ }
+  if (!resp || typeof resp.ok !== 'boolean') {
+    const detail = (stderr || '').trim() || (stdout || '').trim();
+    throw new Error(detail ? `设备返回异常（退出码 ${errno}）：${detail.slice(0, 200)}` : `设备没有返回数据（退出码 ${errno}）`);
+  }
+  if (!resp.ok) throw new Error(resp.error || '操作失败');
+  return resp.data;
+}
+
+function fmtTime(sec) {
+  if (!sec) return '—';
+  const d = new Date(sec * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const STATUS_META = {
+  moved: ['已整理', 'good'],
+  dedupe: ['已去重', 'good'],
+  plan: ['计划', 'good'],
+  error: ['失败', 'bad'],
+  undone: ['已恢复', 'warn'],
+  skip: ['跳过', ''],
+  skipped: ['已跳过', 'warn'],
+};
+
+const TAGS = {
+  apk: ['APK', 'apk'],
+  module: ['模块', 'module'],
+  image: ['图片', 'misc'],
+  video: ['视频', 'misc'],
+  audio: ['音频', 'misc'],
+  doc: ['文档', 'misc'],
+  archive: ['压缩包', 'misc'],
+  other: ['其他', 'misc'],
+  system: ['状态', 'system'],
+};
+
+function itemHTML(it) {
+  const [tagText, tagCls] = TAGS[it.type] || [it.type || '文件', 'misc'];
+  const tag = `<span class="tag ${tagCls}">${esc(tagText)}</span>`;
+  const [label, cls] = STATUS_META[it.status] || [it.status || '—', ''];
+  const to = it.newName ? `<span class="arrow">→</span><span class="to">${esc(it.newName)}</span>` : '';
+  const dest = it.dest
+    ? `<div class="item-path">${esc(it.dest)}</div>`
+    : (it.destDir ? `<div class="item-path">目标文件夹：${esc(it.destDir)}</div>` : '');
+  const reason = it.reason
+    ? `<div class="item-reason${it.status === 'error' ? ' err' : ''}">${esc(it.reason)}</div>`
+    : '';
+  return `<div class="item">
+    <div class="item-main">
+      <div class="item-title">${tag}<span class="from">${esc(it.fileName)}</span>${to}</div>
+      ${dest}${reason}
+    </div>
+    <span class="pill ${cls}">${esc(label)}</span>
+  </div>`;
+}
+
+function chipsHTML(sum, preview) {
+  const s = sum || {};
+  const chips = [`<span class="chip good">${preview ? '将整理' : '已整理'} <strong>${s.moved || 0}</strong></span>`];
+  if (s.overwritten) chips.push(`<span class="chip warn">${preview ? '将覆盖' : '已覆盖'} <strong>${s.overwritten}</strong></span>`);
+  if (s.skipped) chips.push(`<span class="chip">${preview ? '将跳过' : '已跳过'} <strong>${s.skipped}</strong></span>`);
+  chips.push(`<span class="chip">${preview ? '将去重' : '已去重'} <strong>${s.deduped || 0}</strong></span>`);
+  chips.push(`<span class="chip bad">失败 <strong>${s.failed || 0}</strong></span>`);
+  return chips.join('\n    ');
+}
+
+const TRIGGER_TEXT = { manual: '手动整理', auto: '自动整理' };
+
+function renderStatus() {
+  const snap = state.snapshot;
+  if (!snap) {
+    $('service-badge').textContent = '未连接';
+    $('service-badge').className = 'badge muted';
+    $('status-line').textContent = '正在读取状态…';
+    return;
+  }
+  $('version-label').textContent = `v${snap.version}`;
+  const badge = $('service-badge');
+  if (snap.serviceRunning) {
+    badge.textContent = '服务运行中';
+    badge.className = 'badge ok';
+  } else {
+    badge.textContent = '服务未运行';
+    badge.className = 'badge off';
+  }
+  const last = snap.last;
+  let line = '';
+  if (last) {
+    line = `上次检查：${fmtTime(last.time)} · ${TRIGGER_TEXT[last.trigger] || last.trigger}`;
+    if (last.error) line += ` · ${last.error}`;
+    else {
+      line += ` · 整理 ${last.summary?.moved || 0}`;
+      if (last.summary?.overwritten) line += `（其中覆盖 ${last.summary.overwritten}）`;
+      line += `，去重 ${last.summary?.deduped || 0}`;
+      if (last.summary?.skipped) line += `，跳过 ${last.summary.skipped}`;
+      if (last.summary?.failed) line += `，失败 ${last.summary.failed}`;
+    }
+  } else {
+    line = '还没有扫描记录。';
+  }
+  if (!snap.serviceRunning) {
+    line += '（服务未运行：可点下方「启动服务」，或确认模块已启用后重启手机）';
+  }
+  if (snap.historyError) line += ` · ${snap.historyError}`;
+  if (snap.holdsError) line += ` · ${snap.holdsError}`;
+  $('status-line').textContent = line;
+}
+
+function renderLast() {
+  const box = $('last-result');
+  const last = state.snapshot?.last;
+  if (!last) { box.hidden = true; return; }
+  box.hidden = false;
+  const items = Array.isArray(last.items) ? last.items : [];
+  const err = last.error
+    ? `<div class="item-reason err">${esc(last.error)}</div>`
+    : '';
+  let body = '';
+  if (items.length) {
+    body = `<div class="item-list">${items.map(itemHTML).join('')}</div>`;
+  } else if (!last.error) {
+    body = '<div class="empty">这次检查没有需要整理的文件。</div>';
+  }
+  box.innerHTML = `<div class="result-head">
+      <h3>上次检查结果</h3>
+      <span class="small muted">${fmtTime(last.time)} · ${TRIGGER_TEXT[last.trigger] || esc(last.trigger)}</span>
+    </div>
+    <div class="chips">${chipsHTML(last.summary, false)}</div>
+    ${err}${body}`;
+}
+
+function renderPreview() {
+  const box = $('preview-box');
+  if (!state.preview) { box.hidden = true; return; }
+  box.hidden = false;
+  const { items = [], summary = {} } = state.preview;
+  $('preview-note').textContent = `按已保存的设置 · ${fmtTime(state.previewAt)} · 不改动文件`;
+  $('preview-summary').innerHTML = chipsHTML(summary, true);
+  $('preview-list').innerHTML = items.length
+    ? items.map(itemHTML).join('')
+    : '<div class="empty">下载目录里没有可整理的文件，或者对应类型的整理还是关闭状态。</div>';
+}
+
+function renderHolds() {
+  const box = $('holds-box');
+  const holds = state.snapshot?.holds || [];
+  const err = state.snapshot?.holdsError;
+  box.hidden = !holds.length && !err;
+  $('holds-list').innerHTML = (err ? `<div class="item-reason err">${esc(err)}（点「全部放行」可清空并重建保护记录）</div>` : '') + holds.map((h) => `<div class="hold-item">
+      <div class="hold-path">${esc(h.path)}</div>
+      <button class="text-btn" type="button" data-hold="${esc(h.path)}">放行</button>
+    </div>`).join('');
+}
+
+function renderHistory() {
+  const box = $('history-list');
+  const runs = state.snapshot?.history || [];
+  if (!runs.length) {
+    const err = state.snapshot?.historyError;
+    box.innerHTML = err
+      ? `<div class="item-reason err">${esc(err)}（可点上方「清空历史」重建）</div>`
+      : '<div class="empty">还没有整理记录。新的整理会自动显示在这里。</div>';
+    return;
+  }
+  box.innerHTML = runs.map((run) => {
+    const items = Array.isArray(run.items) ? run.items : [];
+    const remaining = items.filter((i) => i.status === 'moved').length;
+    const undone = run.undone
+      ? `<span class="pill warn">已撤销${run.undoRestored ? ` · 恢复 ${run.undoRestored}` : ''}</span>`
+      : (run.undoRestored
+        ? `<span class="pill warn">部分撤销 · 已恢复 ${run.undoRestored}${remaining ? ` · 剩余 ${remaining}` : ''}</span>`
+        : '');
+    const detail = items.length
+      ? `<details><summary>查看 ${items.length} 个文件</summary><div class="item-list">${items.map(itemHTML).join('')}</div></details>`
+      : '';
+    return `<article class="run">
+      <div class="run-head">
+        <div>
+          <div class="run-title">${TRIGGER_TEXT[run.trigger] || esc(run.trigger)}</div>
+          <div class="small muted">${fmtTime(run.finishedAt)}</div>
+        </div>
+        ${undone}
+      </div>
+      <div class="chips">${chipsHTML(run.summary, false)}</div>
+      ${detail}
+    </article>`;
+  }).join('');
+}
+
+function fillForm(cfg) {
+  F.autoSort.checked = !!cfg.autoSort;
+  F.source.value = cfg.source || '';
+  F.apkEnabled.checked = !!cfg.apkEnabled;
+  F.apkDest.value = cfg.apkDest || '';
+  F.apkTemplate.value = cfg.apkTemplate || '';
+  F.moduleEnabled.checked = !!cfg.moduleEnabled;
+  F.moduleDest.value = cfg.moduleDest || '';
+  F.moduleTemplate.value = cfg.moduleTemplate || '';
+  F.interval.value = cfg.intervalSeconds;
+  const settleStr = String(cfg.settleSeconds ?? 3);
+  if (F.settlePreset.querySelector(`option[value="${settleStr}"]`)) {
+    F.settlePreset.value = settleStr;
+    F.settleCustom.value = '';
+  } else {
+    F.settlePreset.value = 'custom';
+    F.settleCustom.value = settleStr;
+  }
+  F.dedupe.checked = !!cfg.dedupe;
+  F.notify.checked = !!cfg.notify;
+  F.excludes.value = (cfg.excludes || []).join('\n');
+  F.conflict.value = cfg.conflict || 'rename';
+  const cats = new Map((cfg.categories || []).map((c) => [c.id, c]));
+  for (const [id] of CAT_DEFS) {
+    const c = cats.get(id) || {};
+    CATS[id].enabled.checked = !!c.enabled;
+    CATS[id].dest.value = c.dest || '';
+    CATS[id].template.value = c.template || '';
+    CATS[id].dateFolders.value = c.dateFolders || '';
+  }
+  syncFieldDisabled();
+}
+
+function readSettleSeconds() {
+  if (F.settlePreset.value === 'custom') return parseInt(F.settleCustom.value, 10);
+  return parseInt(F.settlePreset.value, 10);
+}
+
+function syncFieldDisabled() {
+  [F.apkDest, F.apkTemplate].forEach((el) => { el.disabled = !F.apkEnabled.checked; });
+  [F.moduleDest, F.moduleTemplate].forEach((el) => { el.disabled = !F.moduleEnabled.checked; });
+  for (const [id] of CAT_DEFS) {
+    const c = CATS[id];
+    [c.dest, c.template, c.dateFolders].forEach((el) => { el.disabled = !c.enabled.checked; });
+  }
+  const custom = F.settlePreset.value === 'custom';
+  F.settleCustom.hidden = !custom;
+  F.settleCustom.disabled = !custom;
+}
+
+function readForm() {
+  return {
+    schema: 3,
+    autoSort: F.autoSort.checked,
+    intervalSeconds: parseInt(F.interval.value, 10),
+    settleSeconds: readSettleSeconds(),
+    source: F.source.value.trim(),
+    apkEnabled: F.apkEnabled.checked,
+    apkDest: F.apkDest.value.trim(),
+    apkTemplate: F.apkTemplate.value.trim(),
+    moduleEnabled: F.moduleEnabled.checked,
+    moduleDest: F.moduleDest.value.trim(),
+    moduleTemplate: F.moduleTemplate.value.trim(),
+    dedupe: F.dedupe.checked,
+    conflict: F.conflict.value,
+    categories: CAT_DEFS.map(([id]) => ({
+      id,
+      enabled: CATS[id].enabled.checked,
+      dest: CATS[id].enabled.checked ? (CATS[id].dest.value.trim() || CATS[id].dest.placeholder) : CATS[id].dest.value.trim(),
+      template: CATS[id].template.value.trim() || '{original}',
+      dateFolders: CATS[id].dateFolders.value,
+    })),
+    excludes: F.excludes.value.split(/[\n,，;；]+/).map((x) => x.trim()).filter(Boolean),
+    notify: F.notify.checked,
+  };
+}
+
+function updateDirty() {
+  if (!state.snapshot) return;
+  state.dirty = JSON.stringify(readForm()) !== JSON.stringify(state.snapshot.settings);
+  $('dirty-label').textContent = state.dirty ? '有未保存的更改' : '没有未保存的更改';
+  updateButtons();
+}
+
+function canUndo() {
+  const runs = state.snapshot?.history || [];
+  return runs.some((r) => (r.items || []).some((i) => i.status === 'moved'));
+}
+
+function updateButtons() {
+  const busy = state.busy;
+  const ok = state.connected;
+  $('btn-run').disabled = busy || !ok;
+  $('btn-preview').disabled = busy || !ok;
+  $('btn-refresh').disabled = busy; // 连接失败时也保持可点，方便重试
+  const running = !!state.snapshot?.serviceRunning;
+  $('btn-start-service').hidden = !ok || running;
+  $('btn-start-service').disabled = busy || !ok || running;
+  $('btn-undo').disabled = busy || !ok || !canUndo();
+  $('btn-save').disabled = busy || !ok || !state.dirty;
+  $('btn-reset').disabled = busy || !ok || !state.dirty;
+  $('btn-clear-history').disabled = busy || !ok || (!(state.snapshot?.history || []).length && !state.snapshot?.historyError);
+  $('btn-release-all').disabled = busy || !ok || (!(state.snapshot?.holds || []).length && !state.snapshot?.holdsError);
+  document.querySelectorAll('main input, main select, main textarea').forEach((el) => { el.disabled = busy; });
+  if (!busy) syncFieldDisabled();
+}
+
+function renderAll() {
+  renderStatus();
+  renderLast();
+  renderPreview();
+  renderHolds();
+  renderHistory();
+  updateDirty();
+}
+
+let refreshSeq = 0;
+async function refresh(silent = false) {
+  const seq = ++refreshSeq;
+  try {
+    const snap = await api('snapshot');
+    if (seq !== refreshSeq) return; // 较晚发出的请求已返回，丢弃过期快照
+    state.snapshot = snap;
+    state.connected = true;
+    if (!state.draft || !state.dirty) {
+      state.draft = clone(snap.settings);
+      fillForm(state.draft);
+      state.dirty = false;
+    }
+    renderAll();
+    if (!silent) notice('已刷新。', 'success');
+  } catch (e) {
+    if (seq !== refreshSeq) return; // 过期请求的失败不能覆盖新连接状态
+    state.connected = false;
+    $('service-badge').textContent = '连接失败';
+    $('service-badge').className = 'badge off';
+    $('status-line').textContent = e.message || String(e);
+    updateButtons();
+    if (!silent || !state.snapshot) notice(e.message || String(e), 'error');
+  }
+}
+
+async function withBusy(fn) {
+  if (state.busy) return;
+  refreshSeq++; // 让操作前发出的静默刷新失效，避免旧快照覆盖操作结果
+  state.busy = true;
+  updateButtons();
+  try {
+    await fn();
+  } catch (e) {
+    notice(e.message || String(e), 'error');
+    try { await refresh(true); } catch { /* ignore */ }
+  } finally {
+    state.busy = false;
+    updateButtons();
+  }
+}
+
+function bindSettingsChange() {
+  const onChange = () => { syncFieldDisabled(); updateDirty(); };
+  const fields = Object.values(F);
+  for (const [id] of CAT_DEFS) fields.push(CATS[id].enabled, CATS[id].dest, CATS[id].template, CATS[id].dateFolders);
+  fields.forEach((el) => {
+    el.addEventListener('input', onChange);
+    el.addEventListener('change', onChange);
+  });
+}
+
+$('btn-run').addEventListener('click', () => withBusy(async () => {
+  notice('正在整理…');
+  const data = await api('run');
+  state.preview = null;
+  const s = data.summary || {};
+  await refresh(true);
+  let message = `整理完成：整理 ${s.moved || 0} 个`;
+  if (s.overwritten) message += `（覆盖 ${s.overwritten} 个）`;
+  message += `，去重 ${s.deduped || 0} 个，跳过 ${s.skipped || 0} 个，失败 ${s.failed || 0} 个。`;
+  notice(data.warning ? `${message}${data.warning}` : message, s.failed || data.warning ? 'info' : 'success');
+}));
+
+$('btn-preview').addEventListener('click', () => withBusy(async () => {
+  const data = await api('preview');
+  state.preview = data;
+  state.previewAt = Math.floor(Date.now() / 1000);
+  renderPreview();
+  const s = data.summary || {};
+  let message = `预览生成：计划整理 ${s.moved || 0} 个`;
+  if (s.overwritten) message += `（覆盖 ${s.overwritten} 个）`;
+  message += `，去重 ${s.deduped || 0} 个，跳过 ${s.skipped || 0} 个，未改动任何文件。`;
+  notice(message, 'success');
+}));
+
+$('btn-undo').addEventListener('click', () => withBusy(async () => {
+  const data = await api('undo');
+  const r = data.result || {};
+  const detail = `恢复 ${r.restored || 0} 个${r.conflicted ? `，冲突 ${r.conflicted} 个` : ''}${r.failed ? `，失败 ${r.failed} 个` : ''}`;
+  const extra = r.note ? ` ${r.note}` : '';
+  await refresh(true);
+  if (data.warning) notice(`撤销结果：${detail}。${data.warning}${extra}`, r.restored ? 'info' : 'error');
+  else if (r.conflicted || r.failed) notice(`部分撤销：${detail}。排除冲突后可再次点「撤销上次整理」继续恢复剩余文件。${extra}`, 'info');
+  else notice(`已撤销上次整理：${detail}。恢复的文件已加入撤销保护，不会再次自动整理。${extra}`, r.restored ? (r.note ? 'info' : 'success') : 'error');
+}));
+
+$('holds-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-hold]');
+  if (!btn || state.busy) return;
+  const path = btn.dataset.hold;
+  withBusy(async () => {
+    await api('holds.release', { path });
+    await refresh(true);
+    notice(`已放行：${path.split('/').pop()}，下次整理会正常处理。`, 'success');
+  });
+});
+
+$('btn-release-all').addEventListener('click', () => withBusy(async () => {
+  await api('holds.release', { all: true });
+  await refresh(true);
+  notice('已全部放行，这些文件下次整理会正常处理。', 'success');
+}));
+
+$('btn-refresh').addEventListener('click', () => withBusy(() => refresh(false)));
+
+$('btn-start-service').addEventListener('click', () => withBusy(async () => {
+  notice('正在启动后台服务…');
+  const data = await api('service.start');
+  await refresh(true);
+  if (!data.serviceRunning) throw new Error('后台服务启动检查未通过，请刷新后重试。');
+  notice(data.alreadyRunning ? '后台服务已经在运行，无需重复启动。' : '后台服务已启动，自动整理已恢复运行。', 'success');
+}));
+
+$('settings-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  withBusy(async () => {
+    const cfg = readForm();
+    if (!Number.isInteger(cfg.intervalSeconds) || cfg.intervalSeconds < 3 || cfg.intervalSeconds > 86400) {
+      throw new Error('检查间隔必须是 3–86400 之间的整数秒。');
+    }
+    if (!Number.isInteger(cfg.settleSeconds) || cfg.settleSeconds < 0 || cfg.settleSeconds > 86400) {
+      throw new Error('稳定后等待时间必须是 0–86400 之间的整数秒（自定义项请填 1–86400）。');
+    }
+    const saved = await api('settings.save', { settings: cfg });
+    state.draft = clone(saved);
+    state.dirty = false;
+    state.preview = null; // 设置变了，旧预览作废
+    fillForm(saved);
+    await refresh(true);
+    notice('设置已保存。自动整理会按新设置运行。', 'success');
+  });
+});
+
+$('btn-reset').addEventListener('click', () => {
+  if (!state.snapshot) return;
+  state.draft = clone(state.snapshot.settings);
+  fillForm(state.draft);
+  state.dirty = false;
+  $('dirty-label').textContent = '没有未保存的更改';
+  updateButtons();
+  notice('已还原为上次保存的设置。');
+});
+
+// 清空历史用页面内“点两次确认”，不依赖某些 WebView 里会被直接拦截的 window.confirm。
+let clearArmedUntil = 0;
+let clearArmTimer = 0;
+$('btn-clear-history').addEventListener('click', () => {
+  if (state.busy) return;
+  const btn = $('btn-clear-history');
+  if (Date.now() > clearArmedUntil) {
+    clearArmedUntil = Date.now() + 4000;
+    btn.textContent = '再点一次确认清空';
+    notice('再点一次「再点一次确认清空」将清空全部整理历史（不会删除已整理的文件）。');
+    clearTimeout(clearArmTimer);
+    clearArmTimer = setTimeout(() => {
+      if (Date.now() >= clearArmedUntil) btn.textContent = '清空历史';
+    }, 4100);
+    return;
+  }
+  clearArmedUntil = 0;
+  clearTimeout(clearArmTimer);
+  withBusy(async () => {
+    await api('history.clear');
+    state.preview = null;
+    await refresh(true);
+    notice('历史已清空，已整理的文件不受影响。', 'success');
+  }).finally(() => { btn.textContent = '清空历史'; });
+});
+
+bindSettingsChange();
+updateButtons();
+
+refresh(true);
+
+const canAutoRefresh = () => !state.busy && (!document.visibilityState || document.visibilityState === 'visible');
+setInterval(() => {
+  if (canAutoRefresh()) refresh(true);
+}, POLL_MS);
+
+document.addEventListener('visibilitychange', () => {
+  if (canAutoRefresh()) refresh(true);
+});

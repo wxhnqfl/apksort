@@ -1,0 +1,10 @@
+build/
+*.zip
+*.apk
+*.part
+__pycache__/
+*.pyc
+.DS_Store
+/screenshots/
+testdata/*
+!testdata/README.md
