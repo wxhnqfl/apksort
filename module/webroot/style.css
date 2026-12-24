@@ -1,6 +1,6 @@
-/* v1.8：导航栏 + 液态玻璃。所有玻璃层都有不透明底色兜底，不支持 backdrop-filter 的 WebView 也能读清。 */
+/* v1.9：可点击统计筛选、递归/大小过滤设置、跟随系统/浅色/深色/纯黑主题。 */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #eef1f4;
   --card: rgba(255, 255, 255, 0.74);
   --card-solid: #ffffff;
@@ -24,28 +24,36 @@
   --field-bg: rgba(255, 255, 255, 0.55);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1114;
-    --card: rgba(26, 32, 36, 0.82);
-    --card-solid: #1c2226;
-    --inset: rgba(255, 255, 255, 0.07);
-    --text: #e8efeb;
-    --muted: #a5b3ac;
-    --line: rgba(255, 255, 255, 0.14);
-    --line-strong: rgba(255, 255, 255, 0.08);
-    --accent: #4cc79d;
-    --accent-strong: #7adcb8;
-    --accent-soft: rgba(76, 199, 157, 0.14);
-    --danger: #f08b80;
-    --danger-soft: rgba(240, 139, 128, 0.14);
-    --warn: #e5b45c;
-    --warn-soft: rgba(229, 180, 92, 0.14);
-    --info-soft: rgba(140, 182, 238, 0.14);
-    --info: #8cb6ee;
-    --shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 12px 32px rgba(0, 0, 0, 0.35);
-    --field-bg: rgba(255, 255, 255, 0.06);
-  }
+:root[data-theme="dark"],
+:root[data-theme="black"] {
+  color-scheme: dark;
+  --bg: #0d1114;
+  --card: rgba(26, 32, 36, 0.82);
+  --card-solid: #1c2226;
+  --inset: rgba(255, 255, 255, 0.07);
+  --text: #e8efeb;
+  --muted: #a5b3ac;
+  --line: rgba(255, 255, 255, 0.14);
+  --line-strong: rgba(255, 255, 255, 0.08);
+  --accent: #4cc79d;
+  --accent-strong: #7adcb8;
+  --accent-soft: rgba(76, 199, 157, 0.14);
+  --danger: #f08b80;
+  --danger-soft: rgba(240, 139, 128, 0.14);
+  --warn: #e5b45c;
+  --warn-soft: rgba(229, 180, 92, 0.14);
+  --info-soft: rgba(140, 182, 238, 0.14);
+  --info: #8cb6ee;
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 12px 32px rgba(0, 0, 0, 0.35);
+  --field-bg: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="black"] {
+  --bg: #000000;
+  --card: rgba(17, 21, 23, 0.88);
+  --card-solid: #111517;
+  --line: rgba(255, 255, 255, 0.18);
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.07) inset, 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
 * { box-sizing: border-box; }
@@ -69,7 +77,10 @@ body {
 .orb-a { width: 340px; height: 340px; top: -90px; right: -60px; background: radial-gradient(circle at 30% 30%, #35d0a5, #1f8f9e); }
 .orb-b { width: 300px; height: 300px; bottom: 4%; left: -110px; background: radial-gradient(circle at 60% 40%, #6aa8ff, #7c6cf0); opacity: 0.4; }
 .orb-c { width: 240px; height: 240px; top: 38%; right: 8%; background: radial-gradient(circle at 40% 40%, #ffd27a, #ff9d6c); opacity: 0.3; }
-@media (prefers-color-scheme: dark) { .orb { opacity: 0.28; } .orb-b { opacity: 0.22; } .orb-c { opacity: 0.16; } }
+:root[data-theme="dark"] .orb, :root[data-theme="black"] .orb { opacity: 0.28; }
+:root[data-theme="dark"] .orb-b, :root[data-theme="black"] .orb-b { opacity: 0.22; }
+:root[data-theme="dark"] .orb-c, :root[data-theme="black"] .orb-c { opacity: 0.16; }
+:root[data-theme="black"] .orb { opacity: 0.18; }
 @media (prefers-reduced-motion: no-preference) {
   .orb-a { animation: float-a 18s ease-in-out infinite alternate; }
   .orb-b { animation: float-b 22s ease-in-out infinite alternate; }
@@ -297,6 +308,21 @@ main { min-width: 0; }
 .chip.good strong { color: var(--accent-strong); }
 .chip.bad strong { color: var(--danger); }
 .chip.warn strong { color: var(--warn); }
+button.chip {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+button.chip:hover { border-color: var(--line); }
+button.chip:active { transform: scale(0.96); }
+button.chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+button.chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .item-list { display: flex; flex-direction: column; gap: 8px; }
 .item {
@@ -423,6 +449,9 @@ main { min-width: 0; }
 .settle-controls { display: flex; gap: 8px; align-items: stretch; }
 .settle-controls select { flex: 1; min-width: 0; }
 .field .settle-controls input[type="number"] { width: 108px; flex: none; }
+.size-controls { display: flex; align-items: center; gap: 8px; }
+.size-controls input { flex: 1; min-width: 0; }
+.size-separator { color: var(--muted); flex: none; }
 
 .group {
   border-radius: 16px;

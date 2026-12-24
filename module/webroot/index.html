@@ -8,6 +8,15 @@
   <title>APK 与模块整理</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="stylesheet" href="style.css">
+  <script>
+    // 尽早应用主题，避免打开页面时先闪一次浅色。
+    (() => {
+      let pref = 'system';
+      try { pref = localStorage.getItem('apksort-theme') || 'system'; } catch { /* 禁用存储时仍能打开页面 */ }
+      const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = pref === 'system' ? (dark ? 'dark' : 'light') : pref;
+    })();
+  </script>
 </head>
 <body>
   <div class="aurora" aria-hidden="true">
@@ -21,7 +30,7 @@
       <div class="logo" aria-hidden="true">整</div>
       <div class="brand-text">
         <h1>APK 与模块整理</h1>
-        <p class="sub" id="version-label">v1.8</p>
+        <p class="sub" id="version-label">v1.9</p>
       </div>
     </div>
     <span id="service-badge" class="badge muted">连接中…</span>
@@ -95,7 +104,17 @@
 
             <label class="field">源文件夹
               <input id="source" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/Download">
-              <span class="hint">只扫描这一层，不会进入子文件夹</span>
+              <span class="hint">默认只扫描这一层；开启下方选项后也会整理子文件夹，并自动跳过所有目标文件夹</span>
+            </label>
+
+            <label class="row switch-row">
+              <span class="row-text"><strong>包含子文件夹</strong><span class="hint">递归整理源文件夹里的子目录；撤销时会放回原来的子目录</span></span>
+              <input type="checkbox" id="recursive" class="switch">
+            </label>
+
+            <label class="row switch-row">
+              <span class="row-text"><strong>整理后清理空目录</strong><span class="hint">仅在开启「包含子文件夹」时生效；只删除源目录内部的空目录，非空目录一律保留</span></span>
+              <input type="checkbox" id="cleanup-empty" class="switch">
             </label>
 
             <div class="field">稳定后多久再整理
@@ -287,9 +306,17 @@
                 <input id="interval" type="number" inputmode="numeric" min="3" max="86400" step="1">
                 <span class="hint">守护进程每隔这么多秒扫描一次文件夹（3–86400 秒）</span>
               </label>
+              <div class="field">文件大小过滤（MB）
+                <div class="size-controls">
+                  <input id="min-size" type="number" inputmode="decimal" min="0" max="1048576" step="0.1" placeholder="最小，0 不限" aria-label="最小文件大小 MB">
+                  <span class="size-separator">至</span>
+                  <input id="max-size" type="number" inputmode="decimal" min="0" max="1048576" step="0.1" placeholder="最大，0 不限" aria-label="最大文件大小 MB">
+                </div>
+                <span class="hint">对所有类型生效，支持小数；两端都填 0 表示不过滤。被过滤的文件原地保留。</span>
+              </div>
               <label class="field">排除规则（一行一条，或逗号分隔）
                 <textarea id="excludes" rows="3" spellcheck="false" placeholder="*.part&#10;广告*.jpg&#10;*.tmp"></textarea>
-                <span class="hint">按文件名通配，不区分大小写，只影响下载目录里这一层；留空表示不排除任何文件。最多 100 条。</span>
+                <span class="hint">按文件名通配，不区分大小写；开启「包含子文件夹」后对子目录同样生效。留空表示不排除任何文件，最多 100 条。</span>
               </label>
               <label class="row switch-row">
                 <span class="row-text"><strong>整理后发通知</strong><span class="hint">整理或失败后发一条系统通知（部分系统可能需要在通知设置里允许）</span></span>
@@ -306,6 +333,19 @@
               <button type="button" id="btn-reset" class="btn ghost">还原</button>
             </div>
           </form>
+        </section>
+
+        <section class="card glass" aria-labelledby="appearance-title">
+          <h2 id="appearance-title">外观</h2>
+          <label class="field">界面主题
+            <select id="theme-select" aria-label="界面主题">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+              <option value="black">纯黑（OLED）</option>
+            </select>
+            <span class="hint">主题只保存在当前设备的 WebUI 里，不影响整理规则；跟随系统时会自动切换。</span>
+          </label>
         </section>
 
         <section class="card glass" aria-labelledby="backup-title">
@@ -357,7 +397,10 @@
         <section class="card glass" aria-labelledby="log-title">
           <div class="section-head">
             <h2 id="log-title">运行日志</h2>
-            <button id="btn-refresh-log" class="text-btn" type="button">刷新日志</button>
+            <div>
+              <button id="btn-copy-log" class="text-btn" type="button">复制日志</button>
+              <button id="btn-refresh-log" class="text-btn" type="button">刷新日志</button>
+            </div>
           </div>
           <p class="hint">记录自动/手动整理的次数与失败原因，只保留最近 256 KB，不会上传任何内容。</p>
           <pre id="log-box" class="log-box">还没有日志。</pre>

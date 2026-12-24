@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const version = "1.8"
+const version = "1.9"
 
 type Snapshot struct {
 	Version        string      `json:"version"`

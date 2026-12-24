@@ -51,6 +51,7 @@ type Summary struct {
 	Skipped     int `json:"skipped"`
 	Failed      int `json:"failed"`
 	Overwritten int `json:"overwritten"`
+	RemovedDirs int `json:"removedDirs,omitempty"` // 递归整理后清理的空目录数
 }
 
 const (
@@ -677,15 +678,129 @@ func previewDest(destDir, base, ext, src string, dedupe bool, conflict string, r
 	return dst, "error", 0, errors.New("目标文件夹同名文件过多")
 }
 
+// destinationRoots 列出所有已启用目标根目录。递归扫描必须跳过它们，
+// 否则目标位于源目录内部时，下一轮会把刚整理好的文件再次搬走。
+func destinationRoots(cfg Config) []string {
+	out := []string{}
+	if cfg.ApkEnabled {
+		out = append(out, filepath.Clean(cfg.ApkDest))
+	}
+	if cfg.ModuleEnabled {
+		out = append(out, filepath.Clean(cfg.ModuleDest))
+	}
+	for _, c := range cfg.Categories {
+		if c.Enabled {
+			out = append(out, filepath.Clean(c.Dest))
+		}
+	}
+	return out
+}
+
+func pathWithin(root, p string) bool {
+	root = filepath.Clean(root)
+	p = filepath.Clean(p)
+	return p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
+}
+
+func isDestinationDir(path string, roots []string) bool {
+	for _, root := range roots {
+		if pathWithin(root, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanSourcePaths 返回候选文件完整路径和本次实际扫描的目录。
+// 不跟随符号链接；隐藏目录、临时文件、排除规则和目标目录都不会进入。
+func scanSourcePaths(cfg Config) (files []string, dirs []string, err error) {
+	dirs = []string{filepath.Clean(cfg.Source)}
+	if !cfg.Recursive {
+		entries, readErr := os.ReadDir(cfg.Source)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				return nil, nil, fmt.Errorf("源文件夹不存在：%s", cfg.Source)
+			}
+			return nil, nil, fmt.Errorf("无法读取源文件夹：%v", readErr)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || isTempOrHidden(name) || excludedName(name, cfg.Excludes) {
+				continue
+			}
+			files = append(files, filepath.Join(cfg.Source, name))
+		}
+		sort.Strings(files)
+		return files, dirs, nil
+	}
+
+	roots := destinationRoots(cfg)
+	const maxRecursiveCandidates = 20000
+	walkErr := filepath.WalkDir(cfg.Source, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != filepath.Clean(cfg.Source) && (strings.HasPrefix(d.Name(), ".") || isDestinationDir(path, roots)) {
+				return filepath.SkipDir
+			}
+			dirs = append(dirs, filepath.Clean(path))
+			return nil
+		}
+		name := d.Name()
+		if isTempOrHidden(name) || excludedName(name, cfg.Excludes) {
+			return nil
+		}
+		files = append(files, path)
+		if len(files) > maxRecursiveCandidates {
+			return fmt.Errorf("子文件夹里的候选文件超过 %d 个，请缩小源文件夹或开启排除规则", maxRecursiveCandidates)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		if os.IsNotExist(walkErr) {
+			return nil, nil, fmt.Errorf("源文件夹不存在：%s", cfg.Source)
+		}
+		return nil, nil, fmt.Errorf("无法读取源文件夹：%v", walkErr)
+	}
+	sort.Strings(files)
+	return files, dirs, nil
+}
+
+func sizeAllowed(cfg Config, size int64) bool {
+	mb := float64(size) / (1024 * 1024)
+	if cfg.MinSizeMB > 0 && mb < cfg.MinSizeMB {
+		return false
+	}
+	if cfg.MaxSizeMB > 0 && mb > cfg.MaxSizeMB {
+		return false
+	}
+	return true
+}
+
+// cleanupEmptySourceDirs 只尝试删除本次扫描过、位于源目录内部的空目录。
+// os.Remove 对非空目录会失败，因此即使扫描后又有新文件写入也不会误删内容。
+func cleanupEmptySourceDirs(dirs []string, source string) int {
+	ordered := append([]string(nil), dirs...)
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	removed := 0
+	for _, dir := range ordered {
+		if filepath.Clean(dir) == filepath.Clean(source) || !pathWithin(source, dir) {
+			continue
+		}
+		if err := os.Remove(dir); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
 // process 扫描源文件夹并整理。dryRun=true 时只生成预览，不修改任何文件。
 // auto=true 时要求文件达到稳定等待时间（由 tracker 记录）。
 func process(paths Paths, cfg Config, dryRun, auto bool, tracker *stabilityTracker) (items []Item, sum Summary, err error) {
-	entries, err := os.ReadDir(cfg.Source)
+	filePaths, scannedDirs, err := scanSourcePaths(cfg)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, sum, fmt.Errorf("源文件夹不存在：%s", cfg.Source)
-		}
-		return nil, sum, fmt.Errorf("无法读取源文件夹：%v", err)
+		return nil, sum, err
 	}
 	now := time.Now()
 	settle := time.Duration(cfg.SettleSeconds) * time.Second
@@ -715,48 +830,42 @@ func process(paths Paths, cfg Config, dryRun, auto bool, tracker *stabilityTrack
 		return ok && c.Enabled
 	}
 
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if isTempOrHidden(name) {
-			continue
-		}
-		if excludedName(name, cfg.Excludes) {
-			continue
-		}
+	// 递归模式保留原来的类型筛选，避免为不启用的类型解析 APK/zip。
+	names := make([]string, 0, len(filePaths))
+	for _, full := range filePaths {
+		name := filepath.Base(full)
 		ext := strings.ToLower(filepath.Ext(name))
 		switch {
 		case ext == ".apk":
 			if cfg.ApkEnabled {
-				names = append(names, name)
+				names = append(names, full)
 			}
 		case ext == ".zip":
 			// 模块整理或压缩包分类任一开启都需要读一下，避免把模块包当普通压缩包搬走。
 			if cfg.ModuleEnabled || catEnabled("archive") {
-				names = append(names, name)
+				names = append(names, full)
 			}
 		default:
 			if def, ok := categoryForExt(ext); ok {
 				if catEnabled(def.ID) {
-					names = append(names, name)
+					names = append(names, full)
 				}
 			} else if catEnabled("other") {
-				names = append(names, name)
+				names = append(names, full)
 			}
 		}
 	}
-	sort.Strings(names)
 
-	for _, name := range names {
-		full := filepath.Join(cfg.Source, name)
+	for _, full := range names {
+		name := filepath.Base(full)
 		info, statErr := os.Lstat(full)
 		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		present[name] = true
+		present[full] = true
+		if !sizeAllowed(cfg, info.Size()) {
+			continue // 大小过滤与关闭类型一样：不动文件，也不撤销已有保护
+		}
 		if h, ok := holdMap[full]; ok {
 			if h.Size == info.Size() && h.Mtime == info.ModTime().UnixNano() {
 				continue // 受撤销保护，跳过
@@ -764,7 +873,7 @@ func process(paths Paths, cfg Config, dryRun, auto bool, tracker *stabilityTrack
 			delete(holdMap, full) // 文件已变化（比如重新下载），自动解除保护
 			holdsChanged = true
 		}
-		if auto && tracker != nil && !tracker.stable(name, info, now, settle) {
+		if auto && tracker != nil && !tracker.stable(full, info, now, settle) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))
@@ -842,7 +951,8 @@ func process(paths Paths, cfg Config, dryRun, auto bool, tracker *stabilityTrack
 	}
 	// 清理已经不在磁盘上的源目录保护记录；未扫描到的文件（如暂时关闭了该类整理）不清理。
 	for p := range holdMap {
-		if filepath.Dir(p) == cfg.Source {
+		scanned := filepath.Dir(p) == cfg.Source || (cfg.Recursive && pathWithin(cfg.Source, p))
+		if scanned {
 			if _, statErr := os.Lstat(p); os.IsNotExist(statErr) {
 				delete(holdMap, p)
 				holdsChanged = true
@@ -862,6 +972,9 @@ func process(paths Paths, cfg Config, dryRun, auto bool, tracker *stabilityTrack
 	}
 	if tracker != nil {
 		tracker.prune(present)
+	}
+	if !dryRun && cfg.Recursive && cfg.CleanupEmptyDirs {
+		sum.RemovedDirs = cleanupEmptySourceDirs(scannedDirs, cfg.Source)
 	}
 	return items, sum, nil
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -73,22 +74,26 @@ type CategoryConfig struct {
 
 // Config 是用户可修改的全部设置，保存在 /data/adb/apksort/config.json。
 type Config struct {
-	Schema          int              `json:"schema"`
-	AutoSort        bool             `json:"autoSort"`
-	IntervalSeconds int              `json:"intervalSeconds"`
-	SettleSeconds   int              `json:"settleSeconds"`
-	Source          string           `json:"source"`
-	ApkEnabled      bool             `json:"apkEnabled"`
-	ApkDest         string           `json:"apkDest"`
-	ApkTemplate     string           `json:"apkTemplate"`
-	ModuleEnabled   bool             `json:"moduleEnabled"`
-	ModuleDest      string           `json:"moduleDest"`
-	ModuleTemplate  string           `json:"moduleTemplate"`
-	Dedupe          bool             `json:"dedupe"`
-	Conflict        string           `json:"conflict"`
-	Categories      []CategoryConfig `json:"categories"`
-	Excludes        []string         `json:"excludes"`
-	Notify          bool             `json:"notify"`
+	Schema           int              `json:"schema"`
+	AutoSort         bool             `json:"autoSort"`
+	IntervalSeconds  int              `json:"intervalSeconds"`
+	SettleSeconds    int              `json:"settleSeconds"`
+	Source           string           `json:"source"`
+	ApkEnabled       bool             `json:"apkEnabled"`
+	ApkDest          string           `json:"apkDest"`
+	ApkTemplate      string           `json:"apkTemplate"`
+	ModuleEnabled    bool             `json:"moduleEnabled"`
+	ModuleDest       string           `json:"moduleDest"`
+	ModuleTemplate   string           `json:"moduleTemplate"`
+	Dedupe           bool             `json:"dedupe"`
+	Conflict         string           `json:"conflict"`
+	Categories       []CategoryConfig `json:"categories"`
+	Excludes         []string         `json:"excludes"`
+	Notify           bool             `json:"notify"`
+	Recursive        bool             `json:"recursive"`        // 是否扫描源目录的子文件夹；默认关，保持旧行为
+	CleanupEmptyDirs bool             `json:"cleanupEmptyDirs"` // 递归整理后删除源目录内部的空文件夹
+	MinSizeMB        float64          `json:"minSizeMB"`        // 0 表示不限制
+	MaxSizeMB        float64          `json:"maxSizeMB"`        // 0 表示不限制
 }
 
 func defaultCategories(storage string) []CategoryConfig {
@@ -277,6 +282,15 @@ func validateConfig(cfg *Config, storage string) error {
 	}
 	if cfg.SettleSeconds < 0 || cfg.SettleSeconds > 86400 {
 		return errors.New("稳定后等待时间必须在 0–86400 秒之间（最长 24 小时）")
+	}
+	if math.IsNaN(cfg.MinSizeMB) || math.IsInf(cfg.MinSizeMB, 0) || cfg.MinSizeMB < 0 || cfg.MinSizeMB > 1048576 {
+		return errors.New("最小文件大小必须在 0–1048576 MB 之间，0 表示不限制")
+	}
+	if math.IsNaN(cfg.MaxSizeMB) || math.IsInf(cfg.MaxSizeMB, 0) || cfg.MaxSizeMB < 0 || cfg.MaxSizeMB > 1048576 {
+		return errors.New("最大文件大小必须在 0–1048576 MB 之间，0 表示不限制")
+	}
+	if cfg.MaxSizeMB > 0 && cfg.MaxSizeMB < cfg.MinSizeMB {
+		return errors.New("最大文件大小不能小于最小文件大小")
 	}
 	src, err := normalizePath(cfg.Source, storage)
 	if err != nil {

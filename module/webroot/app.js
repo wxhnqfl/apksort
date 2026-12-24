@@ -5,6 +5,12 @@ const POLL_MS = 10000;
 
 const $ = (id) => document.getElementById(id);
 const clone = (o) => JSON.parse(JSON.stringify(o));
+// 配置对象按键排序后比较，避免以后新增字段时因前后端字段顺序不同而永久显示“未保存”。
+const canonical = (v) => {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
+  return v;
+};
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const F = {
@@ -23,6 +29,10 @@ const F = {
   dedupe: $('dedupe'),
   excludes: $('excludes'),
   notify: $('notify'),
+  recursive: $('recursive'),
+  cleanupEmpty: $('cleanup-empty'),
+  minSize: $('min-size'),
+  maxSize: $('max-size'),
 };
 
 const CAT_DEFS = [
@@ -55,6 +65,30 @@ const state = {
 
 const VIEW_IDS = ['home', 'settings', 'history', 'about'];
 let currentView = 'home';
+const resultFilters = { last: 'all', preview: 'all' };
+const historyFilters = {};
+
+// 主题只存在本机 WebUI；system 会跟随系统深浅色变化。
+function themePreference() {
+  try { return localStorage.getItem('apksort-theme') || 'system'; } catch { return 'system'; }
+}
+function applyTheme() {
+  const pref = themePreference();
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = pref === 'system' ? (dark ? 'dark' : 'light') : pref;
+  if ($('theme-select')) $('theme-select').value = pref;
+}
+applyTheme();
+if (window.matchMedia) {
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+  const onSystemTheme = () => { if (themePreference() === 'system') applyTheme(); };
+  if (media.addEventListener) media.addEventListener('change', onSystemTheme);
+  else if (media.addListener) media.addListener(onSystemTheme); // 旧 WebView
+}
+$('theme-select').addEventListener('change', () => {
+  try { localStorage.setItem('apksort-theme', $('theme-select').value); } catch { /* 仅本次页面生效 */ }
+  applyTheme();
+});
 
 function setView(id) {
   if (!VIEW_IDS.includes(id)) return;
@@ -170,14 +204,44 @@ function itemHTML(it) {
   </div>`;
 }
 
-function chipsHTML(sum, preview) {
+function chipsHTML(sum, preview, opts = {}) {
   const s = sum || {};
-  const chips = [`<span class="chip good">${preview ? '将整理' : '已整理'} <strong>${s.moved || 0}</strong></span>`];
-  if (s.overwritten) chips.push(`<span class="chip warn">${preview ? '将覆盖' : '已覆盖'} <strong>${s.overwritten}</strong></span>`);
-  if (s.skipped) chips.push(`<span class="chip">${preview ? '将跳过' : '已跳过'} <strong>${s.skipped}</strong></span>`);
-  chips.push(`<span class="chip">${preview ? '将去重' : '已去重'} <strong>${s.deduped || 0}</strong></span>`);
-  chips.push(`<span class="chip bad">失败 <strong>${s.failed || 0}</strong></span>`);
+  const active = opts.active || 'all';
+  const scopeAttr = opts.runId
+    ? ` data-run-filter="${esc(opts.runId)}"`
+    : (opts.scope ? ` data-result="${esc(opts.scope)}"` : '');
+  const chip = (filter, label, count, cls = '') => `<button type="button" class="chip filter-chip ${cls}${active === filter ? ' active' : ''}"${scopeAttr} data-filter="${filter}" aria-pressed="${active === filter}">${label} <strong>${count || 0}</strong></button>`;
+  const chips = [chip('all', '全部', opts.total || 0), chip('moved', preview ? '将整理' : '已整理', s.moved, 'good')];
+  if (s.overwritten) chips.push(chip('overwritten', preview ? '将覆盖' : '已覆盖', s.overwritten, 'warn'));
+  if (s.skipped) chips.push(chip('skipped', preview ? '将跳过' : '已跳过', s.skipped, 'warn'));
+  chips.push(chip('dedupe', preview ? '将去重' : '已去重', s.deduped, 'good'));
+  chips.push(chip('failed', '失败', s.failed, 'bad'));
   return chips.join('\n    ');
+}
+
+function matchesFilter(it, filter, preview) {
+  if (filter === 'all') return true;
+  if (filter === 'failed') return it.status === 'error';
+  if (filter === 'overwritten') return !!it.replaced && (it.status === 'moved' || it.status === 'plan');
+  if (preview) {
+    if (it.status !== 'plan') return false;
+    const reason = it.reason || '';
+    if (filter === 'dedupe') return reason.includes('将去重');
+    if (filter === 'skipped') return reason.includes('将跳过');
+    if (filter === 'moved') return !reason.includes('将去重') && !reason.includes('将跳过');
+    return false;
+  }
+  if (filter === 'moved') return it.status === 'moved';
+  if (filter === 'dedupe') return it.status === 'dedupe';
+  if (filter === 'skipped') return it.status === 'skipped';
+  return true;
+}
+
+function filteredItemsHTML(items, filter, preview) {
+  const matched = items.filter((it) => matchesFilter(it, filter, preview));
+  if (matched.length) return matched.map(itemHTML).join('');
+  const label = { moved: preview ? '将整理' : '已整理', dedupe: preview ? '将去重' : '已去重', failed: '失败', skipped: preview ? '将跳过' : '已跳过', overwritten: preview ? '将覆盖' : '已覆盖' }[filter] || '该状态';
+  return `<div class="empty">没有「${label}」的文件，点「全部」查看其他结果。</div>`;
 }
 
 const TRIGGER_TEXT = { manual: '手动整理', auto: '自动整理' };
@@ -233,7 +297,7 @@ function renderLast() {
     : '';
   let body = '';
   if (items.length) {
-    body = `<div class="item-list">${items.map(itemHTML).join('')}</div>`;
+    body = `<div class="item-list">${filteredItemsHTML(items, resultFilters.last, false)}</div>`;
   } else if (!last.error) {
     body = '<div class="empty">这次检查没有需要整理的文件。</div>';
   }
@@ -241,7 +305,7 @@ function renderLast() {
       <h3>上次检查结果</h3>
       <span class="small muted">${fmtTime(last.time)} · ${TRIGGER_TEXT[last.trigger] || esc(last.trigger)}</span>
     </div>
-    <div class="chips">${chipsHTML(last.summary, false)}</div>
+    <div class="chips">${chipsHTML(last.summary, false, { scope: 'last', active: resultFilters.last, total: items.length })}</div>
     ${err}${body}`;
 }
 
@@ -251,9 +315,9 @@ function renderPreview() {
   box.hidden = false;
   const { items = [], summary = {} } = state.preview;
   $('preview-note').textContent = `按已保存的设置 · ${fmtTime(state.previewAt)} · 不改动文件`;
-  $('preview-summary').innerHTML = chipsHTML(summary, true);
+  $('preview-summary').innerHTML = chipsHTML(summary, true, { scope: 'preview', active: resultFilters.preview, total: items.length });
   $('preview-list').innerHTML = items.length
-    ? items.map(itemHTML).join('')
+    ? filteredItemsHTML(items, resultFilters.preview, true)
     : '<div class="empty">下载目录里没有可整理的文件，或者对应类型的整理还是关闭状态。</div>';
 }
 
@@ -286,8 +350,9 @@ function renderHistory() {
       : (run.undoRestored
         ? `<span class="pill warn">部分撤销 · 已恢复 ${run.undoRestored}${remaining ? ` · 剩余 ${remaining}` : ''}</span>`
         : '');
+    const activeFilter = historyFilters[run.id] || 'all';
     const detail = items.length
-      ? `<details><summary>查看 ${items.length} 个文件</summary><div class="item-list">${items.map(itemHTML).join('')}</div></details>`
+      ? `<details class="run-details"${activeFilter !== 'all' ? ' open' : ''}><summary>查看 ${items.length} 个文件</summary><div class="item-list">${filteredItemsHTML(items, activeFilter, false)}</div></details>`
       : '';
     const undoBtn = remaining
       ? `<button class="text-btn run-undo" type="button" data-undo-run="${esc(run.id)}">撤销这一条（剩余 ${remaining} 个文件）</button>`
@@ -300,7 +365,8 @@ function renderHistory() {
         </div>
         ${undone}
       </div>
-      <div class="chips">${chipsHTML(run.summary, false)}</div>
+      <div class="chips">${chipsHTML(run.summary, false, { runId: run.id, active: activeFilter, total: items.length })}</div>
+      ${run.summary?.removedDirs ? `<p class="hint">已清理 ${run.summary.removedDirs} 个空目录。</p>` : ''}
       ${detail}
       ${undoBtn}
     </article>`;
@@ -327,6 +393,10 @@ function fillForm(cfg) {
   }
   F.dedupe.checked = !!cfg.dedupe;
   F.notify.checked = !!cfg.notify;
+  F.recursive.checked = !!cfg.recursive;
+  F.cleanupEmpty.checked = !!cfg.cleanupEmptyDirs;
+  F.minSize.value = cfg.minSizeMB || 0;
+  F.maxSize.value = cfg.maxSizeMB || 0;
   F.excludes.value = (cfg.excludes || []).join('\n');
   F.conflict.value = cfg.conflict || 'rename';
   const cats = new Map((cfg.categories || []).map((c) => [c.id, c]));
@@ -381,12 +451,16 @@ function readForm() {
     })),
     excludes: F.excludes.value.split(/[\n,，;；]+/).map((x) => x.trim()).filter(Boolean),
     notify: F.notify.checked,
+    recursive: F.recursive.checked,
+    cleanupEmptyDirs: F.cleanupEmpty.checked,
+    minSizeMB: Number.isFinite(Number(F.minSize.value || 0)) ? Number(F.minSize.value || 0) : -1,
+    maxSizeMB: Number.isFinite(Number(F.maxSize.value || 0)) ? Number(F.maxSize.value || 0) : -1,
   };
 }
 
 function updateDirty() {
   if (!state.snapshot) return;
-  state.dirty = JSON.stringify(readForm()) !== JSON.stringify(state.snapshot.settings);
+  state.dirty = JSON.stringify(canonical(readForm())) !== JSON.stringify(canonical(state.snapshot.settings));
   $('dirty-label').textContent = state.dirty ? '有未保存的更改' : '没有未保存的更改';
   updateButtons();
 }
@@ -485,12 +559,15 @@ $('btn-run').addEventListener('click', () => withBusy(async () => {
   let message = `整理完成：整理 ${s.moved || 0} 个`;
   if (s.overwritten) message += `（覆盖 ${s.overwritten} 个）`;
   message += `，去重 ${s.deduped || 0} 个，跳过 ${s.skipped || 0} 个，失败 ${s.failed || 0} 个。`;
+  if (s.removedDirs) message += ` 清理空目录 ${s.removedDirs} 个。`;
+  resultFilters.last = 'all';
   notice(data.warning ? `${message}${data.warning}` : message, s.failed || data.warning ? 'info' : 'success');
 }));
 
 $('btn-preview').addEventListener('click', () => withBusy(async () => {
   const data = await api('preview');
   state.preview = data;
+  resultFilters.preview = 'all';
   state.previewAt = Math.floor(Date.now() / 1000);
   renderPreview();
   const s = data.summary || {};
@@ -510,6 +587,23 @@ $('btn-undo').addEventListener('click', () => withBusy(async () => {
   else if (r.conflicted || r.failed) notice(`部分撤销：${detail}。排除冲突后可再次点「撤销上次整理」继续恢复剩余文件。${extra}`, 'info');
   else notice(`已撤销上次整理：${detail}。恢复的文件已加入撤销保护，不会再次自动整理。${extra}`, r.restored ? (r.note ? 'info' : 'success') : 'error');
 }));
+
+$('view-home').addEventListener('click', (e) => {
+  const chip = e.target.closest('.filter-chip[data-result]');
+  if (!chip) return;
+  const scope = chip.dataset.result;
+  if (!(scope in resultFilters)) return;
+  resultFilters[scope] = chip.dataset.filter || 'all';
+  if (scope === 'last') renderLast();
+  else renderPreview();
+});
+
+$('history-list').addEventListener('click', (e) => {
+  const chip = e.target.closest('.filter-chip[data-run-filter]');
+  if (!chip) return;
+  historyFilters[chip.dataset.runFilter] = chip.dataset.filter || 'all';
+  renderHistory();
+});
 
 $('history-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-undo-run]');
@@ -623,6 +717,26 @@ async function loadLog(force = false) {
   }
 }
 $('btn-refresh-log').addEventListener('click', () => loadLog(true));
+$('btn-copy-log').addEventListener('click', async () => {
+  const text = $('log-box').textContent || '';
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      if (!ok) throw new Error('当前 WebView 不允许复制');
+    }
+    notice('日志已复制，可以粘贴给作者排查问题。', 'success');
+  } catch (e) {
+    notice(`复制失败：${e.message || e}。可长按日志手动选择复制。`, 'error');
+  }
+});
 
 // 备份导出：用 Blob 生成下载，不需要写存储权限
 $('btn-export').addEventListener('click', () => withBusy(async () => {

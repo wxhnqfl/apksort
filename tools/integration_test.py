@@ -846,6 +846,44 @@ p = subprocess.run([BIN, "--state", STATE, "--storage", SD, "--module", MOD, "ru
 check(p.returncode == 0 and os.path.exists(f"{DL}/图片/2026-03/第二张.png"), "关闭通知后照常整理")
 check(not os.path.exists(log), "关闭通知后没有调用 cmd")
 
+# ---------------------------------------------------------------- v1.9 递归 / 大小过滤 / 空目录
+section("18. v1.9 子目录递归 / 文件大小过滤 / 空目录清理")
+reset_env()
+subprocess.run([BIN, "--state", STATE, "--storage", SD, "init"], check=True, capture_output=True)
+cfg = ok({"command": "snapshot"})["settings"]
+check(cfg.get("recursive") is False and cfg.get("cleanupEmptyDirs") is False and cfg.get("minSizeMB") == 0 and cfg.get("maxSizeMB") == 0,
+      "v1.9 新功能默认全部关闭/不限制")
+cs = [dict(c, enabled=(c["id"] == "doc"), dest=(f"{DL}/文档" if c["id"] == "doc" else c["dest"])) for c in cfg["categories"]]
+r = req({"command": "settings.save", "settings": dict(cfg, autoSort=False, settleSeconds=0, apkEnabled=False,
+                                                        moduleEnabled=False, categories=cs, recursive=True,
+                                                        cleanupEmptyDirs=True, minSizeMB=0.001, maxSizeMB=0.01)})
+check(r["ok"] is True, f"保存递归/大小/空目录设置：{r.get('error', '')}")
+large = f"{DL}/待整理/深层/大.txt"
+os.makedirs(os.path.dirname(large), exist_ok=True)
+open(large, "wb").write(b"x" * 2048)
+open(f"{DL}/小.txt", "wb").write(b"small")
+open(f"{DL}/小.txt", "ab").close()
+os.makedirs(f"{DL}/空目录", exist_ok=True)
+os.makedirs(f"{DL}/文档", exist_ok=True)
+open(f"{DL}/文档/已有.txt", "wb").write(b"keep")
+pv = ok({"command": "preview"})
+check(pv["summary"]["moved"] == 1 and len(pv["items"]) == 1 and pv["items"][0]["fileName"] == "大.txt",
+      f"递归预览只包含大小合格的子目录文件：{pv['summary']}")
+check(os.path.exists(large) and os.path.exists(f"{DL}/待整理/深层") and not pv["summary"].get("removedDirs"),
+      "递归预览不动文件也不删目录")
+r = ok({"command": "run"})
+check(r["summary"]["moved"] == 1 and r["summary"].get("removedDirs") == 3, f"实际整理与空目录统计：{r['summary']}")
+check(os.path.exists(f"{DL}/文档/大.txt") and not os.path.exists(large), "子目录文件移入文档目录")
+check(os.path.exists(f"{DL}/小.txt") and os.path.exists(f"{DL}/文档/已有.txt"), "大小不合格文件与目标已有文件均保留")
+check(not os.path.exists(f"{DL}/待整理") and not os.path.exists(f"{DL}/空目录") and os.path.isdir(DL) and os.path.isdir(f"{DL}/文档"),
+      "只清理源目录内部的空目录，源根与目标目录保留")
+u = ok({"command": "undo"})["result"]
+check(u["restored"] == 1 and os.path.exists(large), "递归整理撤销后恢复到原子目录")
+r = ok({"command": "run"})
+check(r["summary"]["moved"] == 0 and os.path.exists(large), "撤销保护在子目录中同样生效")
+r = req({"command": "settings.save", "settings": dict(cfg, recursive=True, minSizeMB=2, maxSizeMB=1)})
+check(r["ok"] is False, f"拒绝大小上限小于下限：{r.get('error', '')[:45]}")
+
 print()
 if SKIPS:
     print("SKIPPED:", "; ".join(SKIPS))
